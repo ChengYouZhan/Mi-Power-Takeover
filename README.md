@@ -69,6 +69,19 @@ Shizuku 是 shell (adb) 權限，所以這個 App 只能調整 **shell 改得到
 
 每次 push 到 `main` 時，GitHub Actions 會自動跑測試並編譯 debug APK，可在 Actions 頁面的 Artifacts 下載。
 
+## 發布新版本
+
+推送 `v主版號.次版號.修訂號` 格式的 tag，GitHub Actions 會編譯 release APK 並建立 [Release](https://github.com/ChengYouZhan/Mi-Power-Takeover/releases)：
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+- 版本號取自 tag：`versionName` 為 `0.2.0`，`versionCode` 為 `主版號*10000 + 次版號*100 + 修訂號`（`200`）。
+- tag 含 `-`（例如 `v0.2.0-beta.1`）會標為 pre-release。
+- 目前 debug 與 release 都用專案內的 `keystore/debug.keystore` 簽章，本機與 CI 編出的 APK 可互相覆蓋安裝。這把金鑰是公開的，穩定後會改用正式金鑰；屆時需要先解除安裝舊版再安裝。
+
 ## 技術架構
 
 - Kotlin、Jetpack Compose (Material 3)，minSdk 30
