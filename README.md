@@ -1,6 +1,6 @@
 # Mi Power Takeover
 
-[![Build](https://github.com/ChengYouZhan/Mi_Power_take_over/actions/workflows/build.yml/badge.svg)](https://github.com/ChengYouZhan/Mi_Power_take_over/actions/workflows/build.yml)
+[![Build](https://github.com/ChengYouZhan/Mi-Power-Takeover/actions/workflows/build.yml/badge.svg)](https://github.com/ChengYouZhan/Mi-Power-Takeover/actions/workflows/build.yml)
 
 這個 App 用 [Shizuku](https://shizuku.rikka.app/) 取得 shell 權限，讓指定的 App 不被小米 HyperOS 的省電機制凍結或殺掉，避免漏收 LINE、Instagram 等 App 的推播。不需要 root。
 
