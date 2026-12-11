@@ -11,6 +11,14 @@ data class AppSummary(
     val died: Int,
     val pidChanges: Int,
     val notifies: Int,
+    /** App 開啟中或剛開啟時才出現的通知（開啟後補發，代表背景時沒收到） */
+    val openedNotifies: Int,
+    /** 確定在背景送達的通知 */
+    val backgroundNotifies: Int,
+    /** FCM 收到給這個 App 的推播 */
+    val pushes: Int,
+    /** FCM 收到但送不進 App */
+    val pushFailed: Int,
     /** 有算出延遲的通知 */
     val latencies: List<Long>,
     val latest: AppSnap?,
@@ -33,7 +41,10 @@ object Summary {
         return pkgs.map { pkg ->
             val mine = events.filter { it.pkg == pkg }
             val counts = snaps.mapNotNull { snapOf(it, pkg)?.gzCount }
-            val lat = mine.filter { it.type == EventType.NOTIFY }.mapNotNull { it.value }
+            val notify = mine.filter { it.type == EventType.NOTIFY }
+            // 舊版把「訊息時間＝通知當下」的 App（例如 LINE）算成幾毫秒延遲，這裡排除
+            val lat = notify.mapNotNull { it.value }.filter { it >= Parsers.MIN_REAL_LATENCY_MS }
+            val push = mine.filter { it.type == EventType.PUSH }
             AppSummary(
                 pkg = pkg,
                 freezeCount = counterDelta(counts),
@@ -41,7 +52,11 @@ object Summary {
                 kills = mine.count { it.type == EventType.KILL },
                 died = mine.count { it.type == EventType.DIED },
                 pidChanges = mine.count { it.type == EventType.PID_CHANGE },
-                notifies = mine.count { it.type == EventType.NOTIFY },
+                notifies = notify.size,
+                openedNotifies = notify.count { it.data?.optBoolean("opened") == true },
+                backgroundNotifies = notify.count { it.data?.has("opened") == true && !it.data.optBoolean("opened") },
+                pushes = push.size,
+                pushFailed = push.count { it.data?.optString("result") in setOf("STOPPED", "FAILED") },
                 latencies = lat,
                 latest = snaps.lastOrNull()?.let { snapOf(it, pkg) },
             )

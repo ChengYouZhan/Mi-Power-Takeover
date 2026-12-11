@@ -38,13 +38,25 @@ class NotifyListener : NotificationListenerService() {
         }
 
         val lat = Parsers.latency(sbn.postTime, n.`when`, msgTime)
+        val opened = Foreground.openedAt(this, sbn.packageName, sbn.postTime)
+        val how = when (opened) {
+            true -> "App 開啟中才出現（不是背景推播）"
+            false -> "背景送達"
+            null -> null
+        }
+        val latText = when {
+            lat != null -> "延遲 ${Parsers.duration(lat.first)}（依${lat.second}）"
+            msgTime != null -> "App 的訊息時間就是通知當下（例如 LINE），無法計算延遲"
+            else -> "App 未提供送出時間，無法計算延遲"
+        }
         DiagStore.get(this).append(
             DiagEvent(
                 time = sbn.postTime,
                 type = EventType.NOTIFY,
                 pkg = sbn.packageName,
-                msg = lat?.let { "延遲 ${Parsers.duration(it.first)}（依${it.second}）" } ?: "送達（App 未提供送出時間，無法計算延遲）",
+                msg = listOfNotNull(how, latText).joinToString(" · "),
                 value = lat?.first,
+                data = opened?.let { org.json.JSONObject().put("opened", it) },
             )
         )
     }

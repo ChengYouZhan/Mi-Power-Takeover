@@ -15,6 +15,10 @@ enum class EventType(val label: String) {
     DIED("程序結束"),
     /** 兩次快照之間 PID 改變或程序消失 */
     PID_CHANGE("PID 變更"),
+    /** 程序啟動（am_proc_start），附啟動原因，可看出是不是被 FCM 叫醒 */
+    START("程序啟動"),
+    /** Google Play 服務收到給目標 App 的 FCM 推播 */
+    PUSH("FCM 推播"),
     /** 目標 App 的通知送達 */
     NOTIFY("通知"),
     /** 本機排程測試觸發 */

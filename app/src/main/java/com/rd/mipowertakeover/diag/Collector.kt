@@ -12,7 +12,8 @@ import org.json.JSONObject
  * 1. 快照：各目標 App 的 PID、是否凍結中、Greezer 累計凍結次數；Doze、螢幕、電量
  * 2. PID 與上次快照比較 → 程序重啟或消失
  * 3. Greezer History（只保留約十幾分鐘）中與目標有關的凍結／解凍
- * 4. logcat events 中目標的 am_kill / am_proc_died
+ * 4. logcat events 中目標的 am_kill / am_proc_died / am_proc_start
+ * 5. Google Play 服務的 FCM 紀錄中給目標的推播（紀錄只保留幾小時）
  */
 object Collector {
 
@@ -102,25 +103,47 @@ object Collector {
         }
         history.maxOfOrNull { it.time }?.let { if (it > lastGz) store.lastGreezerTime = it }
 
-        // ---- 4. logcat：am_kill / am_proc_died ----
+        // ---- 4. logcat：am_kill / am_proc_died / am_proc_start ----
         val since = store.lastLogcatTime.takeIf { it > 0 } ?: (now - FIRST_LOOKBACK_MS)
         val sinceArg = "%d.%03d".format(since / 1000, since % 1000)
         // grep 沒有結果時 exit code 是 1，所以不檢查 ok
-        val log = sh("logcat -b events -d -v epoch -T $sinceArg | grep -E 'am_kill|am_proc_died'").out
+        val log = sh("logcat -b events -d -v epoch -T $sinceArg | grep -E 'am_kill|am_proc_died|am_proc_start'").out
         val am = Parsers.amEvents(log).filter { it.time > since }
         val killedPids = am.filter { it.kill }.map { it.pid }.toSet()
         var maxLog = since
         for (e in am) {
             maxLog = maxOf(maxLog, e.time)
             val pkg = targets.firstOrNull { Parsers.procBelongsTo(e.proc, it) } ?: continue
-            if (!e.kill && e.pid in killedPids) continue // am_kill 之後一定有 am_proc_died，不重複記
-            events += if (e.kill) {
-                DiagEvent(e.time, EventType.KILL, pkg, "${e.proc}（PID ${e.pid}）原因：${e.reason}")
-            } else {
-                DiagEvent(e.time, EventType.DIED, pkg, "${e.proc}（PID ${e.pid}）")
+            if (e.kind == Parsers.AmKind.DIED && e.pid in killedPids) continue // am_kill 之後一定有 am_proc_died，不重複記
+            events += when (e.kind) {
+                Parsers.AmKind.KILL ->
+                    DiagEvent(e.time, EventType.KILL, pkg, "${e.proc}（PID ${e.pid}）原因：${e.reason}")
+                Parsers.AmKind.DIED ->
+                    DiagEvent(e.time, EventType.DIED, pkg, "${e.proc}（PID ${e.pid}）")
+                Parsers.AmKind.START -> DiagEvent(
+                    e.time, EventType.START, pkg,
+                    "${e.proc}（PID ${e.pid}）" +
+                        (if (Parsers.isPushStart(e.reason)) "被 FCM 推播叫醒" else "啟動") +
+                        "：${e.reason}",
+                    data = JSONObject().put("push", Parsers.isPushStart(e.reason)).put("main", e.proc == pkg),
+                )
             }
         }
         store.lastLogcatTime = maxOf(maxLog, now - 1_000)
+
+        // ---- 5. FCM 紀錄 ----
+        val fcmDump = sh("dumpsys activity service com.google.android.gms/.gcm.GcmService | grep -E 'Received |broadcast'").out
+        val lastFcm = store.lastFcmTime
+        val fcm = Parsers.fcmLog(fcmDump, now).filter { it.time > lastFcm }
+        for (f in fcm) {
+            if (f.pkg !in targets) continue
+            events += DiagEvent(
+                f.time, EventType.PUSH, f.pkg,
+                listOfNotNull(f.result?.label ?: "已收到", f.priority?.let { "優先度 $it" }).joinToString(" · "),
+                data = JSONObject().put("result", f.result?.name ?: "").put("id", f.id),
+            )
+        }
+        fcm.maxOfOrNull { it.time }?.let { store.lastFcmTime = it }
         store.lastCollect = now
 
         store.append(events.sortedBy { it.time })

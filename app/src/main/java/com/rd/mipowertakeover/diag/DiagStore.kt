@@ -76,6 +76,19 @@ class DiagStore private constructor(context: Context) {
         get() = sp.getLong("last_logcat", 0)
         set(v) = sp.edit { putLong("last_logcat", v) }
 
+    var lastFcmTime: Long
+        get() = sp.getLong("last_fcm", 0)
+        set(v) = sp.edit { putLong("last_fcm", v) }
+
+    /** 推播實驗：進行中的套件與開始時間；沒有進行中時 pkg 為 null */
+    var experimentPkg: String?
+        get() = sp.getString("exp_pkg", null)
+        set(v) = sp.edit { if (v == null) remove("exp_pkg") else putString("exp_pkg", v) }
+
+    var experimentStart: Long
+        get() = sp.getLong("exp_start", 0)
+        set(v) = sp.edit { putLong("exp_start", v) }
+
     var lastCollect: Long
         get() = sp.getLong("last_collect", 0)
         set(v) = sp.edit { putLong("last_collect", v) }

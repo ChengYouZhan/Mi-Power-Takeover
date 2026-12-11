@@ -41,6 +41,9 @@ import androidx.compose.ui.unit.sp
 import android.widget.Toast
 import com.rd.mipowertakeover.DiagViewModel
 import com.rd.mipowertakeover.DiagWindow
+import com.rd.mipowertakeover.ExperimentState
+import com.rd.mipowertakeover.diag.Experiment
+import com.rd.mipowertakeover.policy.PowerPolicy
 import com.rd.mipowertakeover.diag.AlarmTest
 import com.rd.mipowertakeover.diag.AppSummary
 import com.rd.mipowertakeover.diag.DiagEvent
@@ -57,7 +60,7 @@ private val BAD = Color(0xFFC62828)
 /** 時間軸的篩選 */
 private enum class EventFilter(val label: String, val types: Set<EventType>) {
     PROBLEMS("問題", setOf(EventType.FREEZE, EventType.KILL, EventType.DIED, EventType.PID_CHANGE)),
-    NOTIFY("通知", setOf(EventType.NOTIFY)),
+    NOTIFY("推播與通知", setOf(EventType.PUSH, EventType.NOTIFY, EventType.START)),
     ALARM("排程測試", setOf(EventType.ALARM)),
     ALL("全部", EventType.entries.toSet()),
 }
@@ -71,6 +74,7 @@ fun DiagTab(vm: DiagViewModel, labels: Map<String, String>) {
     val events by vm.events.collectAsState()
     val busy by vm.busy.collectAsState()
     val message by vm.message.collectAsState()
+    val experiment by vm.experiment.collectAsState()
     var filter by rememberSaveable { mutableStateOf(EventFilter.PROBLEMS) }
 
     val context = LocalContext.current
@@ -91,8 +95,9 @@ fun DiagTab(vm: DiagViewModel, labels: Map<String, String>) {
         // ---- 權限與監控 ----
         item {
             DiagSection("監控") {
-                val allGranted = flags.listener && flags.postNotifications && flags.exactAlarm
+                val allGranted = flags.listener && flags.usageStats && flags.postNotifications && flags.exactAlarm
                 FlagLine("通知監聽（計算推播延遲）", flags.listener)
+                FlagLine("使用情況存取（判斷通知是不是開啟 App 才出現）", flags.usageStats)
                 FlagLine("發送通知（排程測試用）", flags.postNotifications)
                 FlagLine("精確鬧鐘（排程測試用）", flags.exactAlarm)
                 if (!allGranted) {
@@ -120,6 +125,14 @@ fun DiagTab(vm: DiagViewModel, labels: Map<String, String>) {
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
+        }
+
+        // ---- 推播實驗 ----
+        item {
+            // LINE 排第一（預設選它），其餘照原順序
+            val candidates = apps.map { it.pkg }.filter { it !in PowerPolicy.CORE_PACKAGES }
+                .sortedBy { if (it == "jp.naver.line.android") 0 else 1 }
+            ExperimentCard(experiment, candidates, labels, busy, vm::startExperiment, vm::checkExperiment, vm::endExperiment)
         }
 
         // ---- 排程測試 ----
@@ -223,6 +236,14 @@ private fun AppSummaryRow(label: String, a: AppSummary) {
             fontSize = 13.sp,
             color = if (problems > 0) BAD else GOOD,
         )
+        if (a.pushes > 0 || a.notifies > 0) {
+            Text(
+                "FCM 推播 ${a.pushes} 則" + (if (a.pushFailed > 0) "（${a.pushFailed} 則送不進 App）" else "") +
+                    " · 背景跳出通知 ${a.backgroundNotifies} · 開啟 App 才出現 ${a.openedNotifies}",
+                fontSize = 13.sp,
+                color = if (a.pushFailed > 0 || a.openedNotifies > 0) WARN else MaterialTheme.colorScheme.onSurface,
+            )
+        }
         if (a.notifies > 0) {
             val lat = if (a.latencies.isEmpty()) "無法計算延遲"
             else "平均 ${Parsers.duration(a.avgLatency!!)} · 最大 ${Parsers.duration(a.maxLatency!!)} · 超過 1 分鐘 ${a.slowCount} 則"
@@ -240,7 +261,14 @@ private fun EventRow(e: DiagEvent, labels: Map<String, String>) {
     val color = when (e.type) {
         EventType.FREEZE, EventType.KILL -> BAD
         EventType.DIED, EventType.PID_CHANGE -> WARN
-        EventType.NOTIFY, EventType.ALARM -> if ((e.value ?: 0) > 60_000) BAD else GOOD
+        EventType.NOTIFY -> when {
+            (e.value ?: 0) > 60_000 -> BAD
+            e.data?.optBoolean("opened") == true -> WARN
+            else -> GOOD
+        }
+        EventType.ALARM -> if ((e.value ?: 0) > 60_000) BAD else GOOD
+        EventType.PUSH -> if (e.data?.optString("result") in setOf("STOPPED", "FAILED")) BAD else GOOD
+        EventType.START -> if (e.data?.optBoolean("push") == true) GOOD else MaterialTheme.colorScheme.onSurfaceVariant
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Column {
@@ -254,6 +282,70 @@ private fun EventRow(e: DiagEvent, labels: Map<String, String>) {
             }
         }
         if (e.msg.isNotEmpty()) Text(e.msg, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun ExperimentCard(
+    state: ExperimentState?,
+    candidates: List<String>,
+    labels: Map<String, String>,
+    busy: Boolean,
+    onStart: (String) -> Unit,
+    onCheck: () -> Unit,
+    onEnd: () -> Unit,
+) {
+    DiagSection("推播實驗：App 沒在跑時，FCM 叫不叫得醒它？") {
+        if (state == null) {
+            var pkg by rememberSaveable(candidates.isEmpty()) {
+                mutableStateOf(candidates.firstOrNull { it == "jp.naver.line.android" } ?: candidates.firstOrNull())
+            }
+            Text(
+                "App 活著時通常走自己的連線收訊息；結束它的背景程序後，伺服器只能用 FCM 叫醒它。" +
+                    "用這個實驗分辨問題出在 App 自己的連線、FCM，還是伺服器沒發推播。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "1. 選 App，按「開始實驗」（只結束背景程序，不是強制停止）\n" +
+                    "2. 鎖上螢幕，請別人傳一則訊息給你\n" +
+                    "3. 等 1～2 分鐘，回來按「查看結果」",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (candidates.isEmpty()) {
+                Text("先在「應用程式」分頁勾選要測的 App", color = WARN)
+            } else {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    candidates.forEach { p ->
+                        FilterChip(selected = p == pkg, onClick = { pkg = p }, label = { Text(labels[p] ?: p) })
+                    }
+                }
+                Button(onClick = { pkg?.let(onStart) }, enabled = !busy && pkg != null) { Text("開始實驗") }
+            }
+        } else {
+            val r = state.result
+            val elapsed = (System.currentTimeMillis() - state.start) / 60_000
+            Text("實驗中：${labels[state.pkg] ?: state.pkg} · 開始於 ${fmtTime(state.start)}（$elapsed 分鐘前）")
+            if (r != null) {
+                val color = when {
+                    r.outcome == Experiment.Outcome.WAITING || r.outcome == Experiment.Outcome.RESTARTED -> WARN
+                    r.outcome.bad -> BAD
+                    else -> GOOD
+                }
+                Text(r.outcome.title, color = color, fontWeight = FontWeight.Bold)
+                Text(r.detail, style = MaterialTheme.typography.bodySmall)
+                val shown = r.events.filter { it.type != EventType.SNAPSHOT }.takeLast(12)
+                if (shown.isNotEmpty()) {
+                    HorizontalDivider()
+                    shown.forEach { EventRow(it, labels) }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onCheck, enabled = !busy) { Text("查看結果") }
+                OutlinedButton(onClick = onEnd, enabled = !busy) { Text("結束實驗") }
+            }
+        }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     }
 }
 

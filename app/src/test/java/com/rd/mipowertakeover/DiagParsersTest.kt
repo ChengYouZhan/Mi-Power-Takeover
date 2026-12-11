@@ -1,6 +1,7 @@
 package com.rd.mipowertakeover
 
 import com.rd.mipowertakeover.diag.DiagEvent
+import com.rd.mipowertakeover.diag.Experiment
 import com.rd.mipowertakeover.diag.EventType
 import com.rd.mipowertakeover.diag.Parsers
 import com.rd.mipowertakeover.diag.Summary
@@ -91,9 +92,17 @@ class DiagParsersTest {
                      1796975604.525  2420  2467 I am_kill : [0,6369,com.android.settings:remote,905,WifiCloudSync,181552]
                      1796975605.9  2420  5817 I am_proc_died: [0,6369,com.android.settings:remote,905,19]
                      1796975606.123  1  1 I auditd  : type=1400 something
+                     1796988282.535  2420  2468 I am_proc_start: [0,29396,10528,jp.naver.line.android,top-activity,{jp.naver.line.android/jp.naver.line.android.activity.SplashActivity}]
+                     1796988290.1  2420  2468 I am_proc_start: [0,29500,10528,jp.naver.line.android,broadcast,{jp.naver.line.android/com.google.firebase.iid.FirebaseInstanceIdReceiver}]
         """.trimIndent()
         val e = Parsers.amEvents(log)
-        assertEquals(2, e.size)
+        assertEquals(4, e.size)
+        assertEquals(Parsers.AmKind.START, e[2].kind)
+        assertEquals(29396, e[2].pid)
+        assertEquals("jp.naver.line.android", e[2].proc)
+        assertEquals("top-activity jp.naver.line.android/jp.naver.line.android.activity.SplashActivity", e[2].reason)
+        assertFalse(Parsers.isPushStart(e[2].reason))
+        assertTrue(Parsers.isPushStart(e[3].reason))
         assertTrue(e[0].kill)
         assertEquals(1796975604525L, e[0].time)
         assertEquals(6369, e[0].pid)
@@ -116,8 +125,73 @@ class DiagParsersTest {
         assertEquals(5_000L to "通知時間", Parsers.latency(10_000, 5_000, null))
         // 太舊的訊息不列入
         assertNull(Parsers.latency(10L * 86_400_000, 1, 1))
-        // 時鐘些微超前：視為 0
-        assertEquals(0L to "訊息時間", Parsers.latency(10_000, 0, 12_000))
+        // LINE：訊息時間就是通知當下（實測差 4～21ms），不能當延遲
+        assertNull(Parsers.latency(10_021, 10_000, 10_000))
+        // 訊息時間比通知晚：時鐘不準，無法判斷
+        assertNull(Parsers.latency(10_000, 0, 12_000))
+    }
+
+    @Test
+    fun fcmLog() {
+        val dump = """
+            12-11 19:02:35.453 net=0: Received com.shopee.tw 0:111%aa
+            12-11 19:02:35.474 net=0: No response to broadcast from com.shopee.tw (id=0:111%aa time=8ms priority=NORMAL)
+            12-11 19:01:47.583 net=0: Received com.google.android.gm 0:222%bb
+            12-11 19:01:47.632 net=0: Successful broadcast to com.google.android.gm (id=0:222%bb time=35ms priority=HIGH)
+            12-11 17:26:17.903 net=0: Received org.telegram.messenger.web 0:333%cc
+            12-11 17:26:17.925 net=0: Failed to broadcast to stopped app org.telegram.messenger.web (id=0:333%cc time=2ms priority=HIGH)
+            12-11 19:12:47.029 net=0: Received jp.naver.line.android 0:444%dd
+            12-11 19:12:47.034 net=0: Sending enter doze bit.
+        """.trimIndent()
+        val now = 1797019200000L // 2026-12-11T20:00Z
+        val m = Parsers.fcmLog(dump, now, utc)
+        assertEquals(4, m.size)
+        assertEquals("com.shopee.tw", m[0].pkg)
+        assertEquals(Parsers.FcmResult.NO_RESPONSE, m[0].result)
+        assertEquals("NORMAL", m[0].priority)
+        assertEquals(Parsers.FcmResult.OK, m[1].result)
+        assertEquals(Parsers.FcmResult.STOPPED, m[2].result)
+        assertNull(m[3].result)
+        assertEquals(1797015755453L, m[0].time) // 2026-12-11T19:02:35.453Z
+
+        // 1 月初讀到 12 月底的紀錄：算去年
+        val jan = 1798804800000L // 2027-01-01T12:00Z
+        assertEquals(2026, java.time.Instant.ofEpochMilli(Parsers.fcmLog(dump, jan, utc)[0].time).atZone(utc).year)
+    }
+
+    @Test
+    fun openedAt() {
+        val r = Parsers.USAGE_RESUMED
+        val p = Parsers.USAGE_PAUSED
+        // 19:21:10 開啟 LINE、19:21:12 通知一次湧出
+        assertTrue(Parsers.openedAt(listOf(1_000L to r), 3_000))
+        // 開了又關，10 秒後出現：仍算開啟時才出現
+        assertTrue(Parsers.openedAt(listOf(1_000L to r, 2_000L to p), 12_000))
+        // 關掉很久之後才出現：背景送達
+        assertFalse(Parsers.openedAt(listOf(1_000L to r, 2_000L to p), 60_000))
+        assertFalse(Parsers.openedAt(emptyList(), 60_000))
+    }
+
+    @Test
+    fun experiment() {
+        val pkg = "jp.naver.line.android"
+        fun push(t: Long, result: String = "OK") =
+            DiagEvent(t, EventType.PUSH, pkg, data = JSONObject().put("result", result))
+        fun notify(t: Long, opened: Boolean = false) =
+            DiagEvent(t, EventType.NOTIFY, pkg, data = JSONObject().put("opened", opened))
+        fun start(t: Long, push: Boolean) =
+            DiagEvent(t, EventType.START, pkg, "x：y", data = JSONObject().put("push", push).put("main", true))
+
+        assertEquals(Experiment.Outcome.FCM_OK, Experiment.evaluate(pkg, 0, 60_000, listOf(start(9_000, true), push(10_000), notify(12_000))).outcome)
+        assertEquals(Experiment.Outcome.FCM_NO_NOTIFY, Experiment.evaluate(pkg, 0, 60_000, listOf(push(10_000))).outcome)
+        assertEquals(Experiment.Outcome.FCM_BLOCKED, Experiment.evaluate(pkg, 0, 60_000, listOf(push(10_000, "STOPPED"))).outcome)
+        assertEquals(Experiment.Outcome.RESTARTED, Experiment.evaluate(pkg, 0, 60_000, listOf(start(5_000, false), notify(12_000))).outcome)
+        assertEquals(Experiment.Outcome.WAITING, Experiment.evaluate(pkg, 0, 60_000, emptyList()).outcome)
+        assertEquals(Experiment.Outcome.NO_FCM, Experiment.evaluate(pkg, 0, 10 * 60_000, emptyList()).outcome)
+        // 開啟 App 時才出現的通知不算背景送達
+        assertEquals(Experiment.Outcome.NO_FCM, Experiment.evaluate(pkg, 0, 10 * 60_000, listOf(notify(20_000, opened = true))).outcome)
+        // 實驗開始前的事件不算
+        assertEquals(Experiment.Outcome.WAITING, Experiment.evaluate(pkg, 100_000, 120_000, listOf(push(10_000))).outcome)
     }
 
     @Test
@@ -141,6 +215,8 @@ class DiagParsersTest {
             snap(1, 2, true),
             DiagEvent(2, EventType.KILL, "a.b", "x"),
             DiagEvent(3, EventType.NOTIFY, "a.b", value = 90_000),
+            // 舊版對 LINE 記錄的假延遲，統計時要排除
+            DiagEvent(3, EventType.NOTIFY, "a.b", value = 9),
             DiagEvent(4, EventType.NOTIFY, "a.b"),
             snap(5, 7, false),
         ).map { DiagEvent.fromJson(it.toJson())!! }
@@ -148,7 +224,7 @@ class DiagParsersTest {
         val s = Summary.apps(events, listOf("a.b")).single()
         assertEquals(5L, s.freezeCount)
         assertEquals(1, s.kills)
-        assertEquals(2, s.notifies)
+        assertEquals(3, s.notifies)
         assertEquals(listOf(90_000L), s.latencies)
         assertEquals(1, s.slowCount)
         assertFalse(s.latest!!.alive)
