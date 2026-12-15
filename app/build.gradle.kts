@@ -10,6 +10,9 @@ val appVersionCode = appVersion.substringBefore('-').split('.').map { it.toInt()
     .let { (it + listOf(0, 0, 0)).take(3) }
     .let { (major, minor, patch) -> major * 10000 + minor * 100 + patch }
 
+val releaseKeystore = providers.environmentVariable("RELEASE_KEYSTORE").orNull?.takeIf { it.isNotBlank() }
+val releaseKeystorePassword = providers.environmentVariable("RELEASE_KEYSTORE_PASSWORD").orNull
+
 android {
     namespace = "com.rd.mipowertakeover"
     compileSdk {
@@ -35,6 +38,15 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        // 正式金鑰只由環境變數提供，不放進 repo
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = releaseKeystorePassword
+                keyAlias = "mipowertakeover"
+                keyPassword = releaseKeystorePassword
+            }
+        }
     }
 
     buildTypes {
@@ -42,7 +54,8 @@ android {
             signingConfig = signingConfigs.getByName("shared")
         }
         release {
-            signingConfig = signingConfigs.getByName("shared")
+            // 沒有正式金鑰時（本機試編）退回 debug 金鑰；release workflow 會擋下這種 APK
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("shared")
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")

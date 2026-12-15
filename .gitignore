@@ -13,3 +13,7 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# 簽章金鑰（keystore/debug.keystore 已刻意納入版控）
+*.jks
+*.p12

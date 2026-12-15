@@ -79,8 +79,10 @@ git push origin v0.2.0
 ```
 
 - 版本號取自 tag：`versionName` 為 `0.2.0`，`versionCode` 為 `主版號*10000 + 次版號*100 + 修訂號`（`200`）。
+- 若有 `release-notes/<tag>.md`，會用它當 release note，否則由 GitHub 自動產生。
 - tag 含 `-`（例如 `v0.2.0-beta.1`）會標為 pre-release。
-- 目前 debug 與 release 都用專案內的 `keystore/debug.keystore` 簽章，本機與 CI 編出的 APK 可互相覆蓋安裝。這把金鑰是公開的，穩定後會改用正式金鑰；屆時需要先解除安裝舊版再安裝。
+- Release 用正式金鑰簽章，金鑰不在 repo 內，由 GitHub Secrets 的 `RELEASE_KEYSTORE_BASE64`（keystore 檔的 base64）和 `RELEASE_KEYSTORE_PASSWORD` 提供，alias 固定為 `mipowertakeover`。缺少任何一個，workflow 會停止發佈。
+- Debug 版和 `v0.1.0-beta.1` 用專案內公開的 `keystore/debug.keystore` 簽章，和 Release 版簽章不同，不能互相覆蓋安裝，要先「還原」、解除安裝，再安裝。
 
 ## 技術架構
 

@@ -27,8 +27,36 @@ jobs:
       - name: Unit tests
         run: ./gradlew testDebugUnitTest -PappVersion=${GITHUB_REF_NAME} --stacktrace
 
+      - name: Decode release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          if [[ -z "$KEYSTORE_BASE64" || -z "$KEYSTORE_PASSWORD" ]]; then
+            echo "::error::缺少 RELEASE_KEYSTORE_BASE64 或 RELEASE_KEYSTORE_PASSWORD secret"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+
       - name: Build release APK
-        run: ./gradlew assembleRelease -PappVersion=${GITHUB_REF_NAME} --stacktrace
+        env:
+          RELEASE_KEYSTORE: ${{ runner.temp }}/release.jks
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+        run: ./gradlew assembleRelease -PappVersion=${GITHUB_REF_NAME} --no-configuration-cache --stacktrace
+
+      - name: Verify signature
+        run: |
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner"
+          certs="$("$apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk)"
+          echo "$certs"
+          if grep -q "CN=Android Debug" <<< "$certs"; then
+            echo "::error::APK 是用 debug 金鑰簽的，停止發佈"
+            exit 1
+          fi
+
+      - name: Remove keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
 
       - name: Rename APK
         run: |
@@ -39,7 +67,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # 有 release-notes/<tag>.md 就用它，否則由 GitHub 自動產生
+          notes="release-notes/${GITHUB_REF_NAME}.md"
+          if [[ -f "$notes" ]]; then args=(--notes-file "$notes"); else args=(--generate-notes); fi
           gh release create "$GITHUB_REF_NAME" dist/*.apk \
             --title "$GITHUB_REF_NAME" \
-            --generate-notes \
+            "${args[@]}" \
             $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
