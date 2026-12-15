@@ -29,8 +29,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    // 暫時用專案內固定的 debug 金鑰簽 debug 與 release，
-    // 讓本機與 CI 編出來的 APK 可以互相覆蓋安裝。之後換正式金鑰時改這裡。
+    // debug 用專案內固定的金鑰，讓本機與 CI 編出來的 debug 版可以互相覆蓋安裝。
     signingConfigs {
         create("shared") {
             storeFile = rootProject.file("keystore/debug.keystore")
@@ -56,9 +55,10 @@ android {
         release {
             // 沒有正式金鑰時（本機試編）退回 debug 金鑰；release workflow 會擋下這種 APK
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("shared")
+            // R8 會移除 WorkManager (Room) 用反射建立的類別，且只縮部分套件會造成
+            // IllegalAccessError，v0.1.0 因此一啟動就閃退。APK 大小不是重點，直接關閉。
             optimization {
-                enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
+                enable = false
             }
         }
     }
