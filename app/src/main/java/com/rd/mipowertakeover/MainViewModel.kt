@@ -1,14 +1,16 @@
 package com.rd.mipowertakeover
 
 import android.app.Application
+import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rd.mipowertakeover.data.Prefs
 import com.rd.mipowertakeover.policy.PolicyOptions
 import com.rd.mipowertakeover.policy.PowerPolicy
 import com.rd.mipowertakeover.policy.Step
-import com.rd.mipowertakeover.shell.ShizukuShell
+import com.rd.mipowertakeover.shell.Shell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,8 +36,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val prefs = Prefs(app)
 
-    val shizukuState = ShizukuShell.state
-    val shizukuUid = ShizukuShell.uid
+    val shellState = Shell.state
 
     private val _apps = MutableStateFlow<List<AppInfo>>(emptyList())
     val apps: StateFlow<List<AppInfo>> = _apps.asStateFlow()
@@ -56,13 +57,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs.asStateFlow()
 
+    /** 已套用的 App；null = 目前沒有保護 */
+    private val _applied = MutableStateFlow(readApplied())
+    val applied: StateFlow<Set<String>?> = _applied.asStateFlow()
+
+    /** 正在執行的目標 App；null = 還不知道（未連線） */
+    private val _running = MutableStateFlow<Set<String>?>(null)
+    val running: StateFlow<Set<String>?> = _running.asStateFlow()
+
+    /** 正在啟動中的 App */
+    private val _waking = MutableStateFlow<Set<String>>(emptySet())
+    val waking: StateFlow<Set<String>> = _waking.asStateFlow()
+
+    /** 上次套用或還原時失敗的項目數 */
+    private val _failures = MutableStateFlow(0)
+    val failures: StateFlow<Int> = _failures.asStateFlow()
+
+    private val _needReboot = MutableStateFlow(prefs.appliedBootCount == bootCount())
+    val needReboot: StateFlow<Boolean> = _needReboot.asStateFlow()
+
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
     init {
-        // Shizuku 連上後重新讀取完整的 App 清單
+        // 連上後重新讀取完整的 App 清單
         viewModelScope.launch {
-            ShizukuShell.state.collect { if (it == ShizukuShell.State.READY) loadApps() }
+            Shell.state.collect {
+                if (it == Shell.State.READY) {
+                    loadApps()
+                    refreshStatus()
+                    _applied.value?.let { a ->
+                        viewModelScope.launch {
+                            Keeper.allowAutostart(prefs, a + PowerPolicy.SELF, ::log)
+                            wake(a)
+                        }
+                    }
+                }
+            }
         }
         loadApps()
     }
@@ -80,16 +111,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         prefs.options = o
     }
 
-    fun requestShizukuPermission() = ShizukuShell.requestPermission()
-    fun refreshShizuku() = ShizukuShell.refresh()
+    /** 選完 App 後呼叫：已經在保護中就直接更新，不用再按一次 */
+    fun commitTargets() {
+        val a = _applied.value ?: return
+        if (a != _targets.value && Shell.state.value == Shell.State.READY) apply()
+    }
+
     fun clearLogs() { _logs.value = emptyList() }
 
     fun apply() = runExclusive("套用保活策略") {
+        val first = _applied.value == null
         // 第一次套用前，先保存原始值，還原時才回得去
         if (!prefs.hasOriginalMillet) {
-            val r = ShizukuShell.exec("settings get system ${PowerPolicy.MILLET_KEY}")
+            val r = Shell.exec("settings get system ${PowerPolicy.MILLET_KEY}")
             if (!r.ok) {
                 log("✗ 無法讀取原始 ${PowerPolicy.MILLET_KEY}，中止：${r.brief()}")
+                _failures.value = 1
                 return@runExclusive
             }
             prefs.saveOriginalMillet(r.out)
@@ -99,31 +136,78 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val targets = _targets.value
         val released = prefs.appliedTargets - targets
         val steps = PowerPolicy.applySteps(targets, _options.value, prefs.originalMillet, released)
-        runSteps(steps)
+        _failures.value = runSteps(steps) +
+            Keeper.allowAutostart(prefs, targets + PowerPolicy.SELF, ::log)
+        Keeper.restoreAutostart(prefs, released, ::log)
         prefs.appliedTargets = targets
-        if (_options.value.disableNativeFreezer) log("提醒：原生 freezer 的變更要重開機才會生效")
+        _applied.value = readApplied()
+        if (_options.value.disableNativeFreezer) {
+            log("提醒：原生 freezer 的變更要重開機才會生效")
+            if (first) {
+                prefs.appliedBootCount = bootCount()
+                _needReboot.value = true
+            }
+        }
+        wake(targets)
         collectStatus()
     }
 
     fun restore() = runExclusive("還原為原廠設定") {
         val pkgs = prefs.appliedTargets + _targets.value
         runSteps(PowerPolicy.restoreSteps(pkgs, prefs.originalMillet))
+        Keeper.restoreAutostart(prefs, prefs.autostart.keys, ::log)
         prefs.clearOriginalMillet()
         prefs.appliedTargets = emptySet()
+        prefs.appliedBootCount = -1
+        _applied.value = null
+        _failures.value = 0
+        _needReboot.value = false
         log("提醒：建議重開機，讓 freezer 設定完全恢復")
         collectStatus()
     }
 
     fun refreshStatus() = runExclusive("重新檢查狀態") { collectStatus() }
 
+    suspend fun refreshRunning() {
+        Keeper.running(_targets.value)?.let { _running.value = it }
+    }
+
+    /** 啟動單一 App；背景叫不起來時才直接打開它的畫面 */
+    fun start(pkg: String) {
+        if (pkg in _waking.value) return
+        viewModelScope.launch {
+            if (pkg in wake(setOf(pkg))) {
+                val app = getApplication<Application>()
+                app.packageManager.getLaunchIntentForPackage(pkg)
+                    ?.let { app.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }
+        }
+    }
+
     // ---------- 內部 ----------
+
+    private suspend fun wake(pkgs: Set<String>): Set<String> {
+        val mine = pkgs - _waking.value
+        _waking.update { it + mine }
+        return try {
+            Keeper.wake(prefs, mine, ::log)
+        } finally {
+            _waking.update { it - mine }
+            refreshRunning()
+        }
+    }
+
+    private fun readApplied(): Set<String>? = if (prefs.hasOriginalMillet) prefs.appliedTargets else null
+
+    private fun bootCount() =
+        Settings.Global.getInt(getApplication<Application>().contentResolver, Settings.Global.BOOT_COUNT, 0)
 
     private var loadJob: Job? = null
 
     /**
      * 讀取已安裝 App。
      * HyperOS 有自己的「取得應用程式清單」隱私權限，即使有 QUERY_ALL_PACKAGES，
-     * getInstalledApplications 也只會回傳自己。所以 Shizuku 可用時改用 shell 的 pm list packages。
+     * getInstalledApplications 也只會回傳自己。所以連線後改用 shell 的 pm list packages。
      */
     private fun loadApps() {
         loadJob?.cancel()
@@ -157,11 +241,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 透過 Shizuku 取得套件清單：套件名稱 -> 是否為系統 App；Shizuku 不可用時回傳 null */
+    /** 用 shell 取得套件清單：套件名稱 -> 是否為系統 App；未連線時回傳 null */
     private suspend fun shellPackages(): Map<String, Boolean>? {
-        if (ShizukuShell.state.value != ShizukuShell.State.READY) return null
-        val sys = ShizukuShell.exec("pm list packages -s")
-        val third = ShizukuShell.exec("pm list packages -3")
+        if (Shell.state.value != Shell.State.READY) return null
+        val sys = Shell.exec("pm list packages -s")
+        val third = Shell.exec("pm list packages -3")
         if (!sys.ok || !third.ok) return null
         fun parse(out: String) = out.lineSequence()
             .map { it.trim().removePrefix("package:") }
@@ -184,10 +268,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun runSteps(steps: List<Step>) {
+    /** @return 失敗的項目數 */
+    private suspend fun runSteps(steps: List<Step>): Int {
         var fail = 0
         for (s in steps) {
-            val r = ShizukuShell.exec(s.cmd)
+            val r = Shell.exec(s.cmd)
             if (r.ok) {
                 log("✓ ${s.label}")
             } else {
@@ -196,10 +281,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         log("完成：${steps.size - fail} 成功，$fail 失敗")
+        return fail
     }
 
     private suspend fun collectStatus() {
-        suspend fun get(cmd: String) = ShizukuShell.exec(cmd).let { if (it.ok) it.out.trim() else "（讀取失敗）" }
+        suspend fun get(cmd: String) = Shell.exec(cmd).let { if (it.ok) it.out.trim() else "（讀取失敗）" }
 
         val disabled = get("pm list packages -d")
         val all = get("pm list packages")

@@ -1,5 +1,7 @@
 package com.rd.mipowertakeover.policy
 
+import com.rd.mipowertakeover.BuildConfig
+
 /** 使用者可開關的全域選項 */
 data class PolicyOptions(
     /** 關閉 Android 原生 cached apps freezer（重開機後生效） */
@@ -25,7 +27,7 @@ object PowerPolicy {
     const val POWERKEEPER = "com.miui.powerkeeper"
     const val JOYOSE = "com.xiaomi.joyose"
 
-    const val SELF = "com.rd.mipowertakeover"
+    const val SELF = BuildConfig.APPLICATION_ID
 
     /**
      * 永遠加入白名單的必要套件：FCM 推播依賴的 Google 核心套件，
@@ -38,13 +40,16 @@ object PowerPolicy {
         SELF,
     )
 
-    /** 第一次啟動時預設勾選（若有安裝） */
+    /** 第一次啟動時預設勾選的常用通訊與購物 App（若有安裝） */
     val DEFAULT_TARGETS = listOf(
         "jp.naver.line.android",
-        "com.pionex.client",
+        "com.facebook.orca",
+        "com.whatsapp",
+        "org.telegram.messenger",
+        "com.tencent.mm",
+        "com.discord",
         "com.instagram.android",
         "com.shopee.tw",
-        "com.mand.notitest",
     )
 
     private val APP_OPS = listOf("RUN_IN_BACKGROUND", "RUN_ANY_IN_BACKGROUND", "WAKE_LOCK")

@@ -7,6 +7,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.rd.mipowertakeover.shell.Shell
 import java.util.concurrent.TimeUnit
 
 /**
@@ -18,9 +19,10 @@ class DiagWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val n = Collector.collect(applicationContext)
         if (n < 0) {
             DiagStore.get(applicationContext).append(
-                DiagEvent(System.currentTimeMillis(), EventType.INFO, msg = "背景擷取略過：Shizuku 未執行或未授權")
+                DiagEvent(System.currentTimeMillis(), EventType.INFO, msg = "背景擷取略過：尚未連線")
             )
         }
+        Shell.release()
         return Result.success()
     }
 }

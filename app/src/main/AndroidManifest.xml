@@ -7,12 +7,21 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
+    <!-- 內建的無線偵錯連線：App 連到本機的 adbd，不連外部網路 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- 配對後由 shell 授予，用來自動開關無線偵錯 -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
     <!-- 診斷：排程測試通知、精確鬧鐘、重開機後重新排程 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <!-- 診斷：判斷通知是不是在 App 開啟時才出現；由 Shizuku 以 appops 授予 -->
+    <!-- 診斷：判斷通知是不是在 App 開啟時才出現；由 shell 以 appops 授予 -->
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
@@ -51,6 +60,12 @@
             </intent-filter>
         </service>
 
+        <!-- 配對時在通知裡輸入配對碼 -->
+        <service
+            android:name=".shell.PairingService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+
         <receiver
             android:name=".diag.AlarmTestReceiver"
             android:exported="false" />
@@ -63,7 +78,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- Shizuku 透過這個 Provider 找到本 App 並傳送 Binder -->
+        <!-- 選用：已裝 Shizuku 的人可以沿用。Shizuku 透過這個 Provider 找到本 App 並傳送 Binder -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"

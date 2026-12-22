@@ -22,7 +22,8 @@ android {
     defaultConfig {
         applicationId = "com.rd.mipowertakeover"
         minSdk = 30
-        targetSdk = 37
+        // 37 起搜尋本機的無線偵錯服務 (mDNS) 會多要一個「區域網路」權限，先維持 36
+        targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersion
 
@@ -84,6 +85,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
+    implementation(libs.libadb.android)
+    implementation(libs.conscrypt.android) // 配對需要的 TLS 1.3 金鑰匯出
     implementation(libs.work.runtime.ktx)
     testImplementation(libs.junit)
     // Android 的 org.json 在 JVM 單元測試中是空殼，改用真正的實作

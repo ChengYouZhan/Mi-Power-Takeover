@@ -6,7 +6,7 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.os.Process
 
-/** 用「使用情況存取權」查 App 的前景紀錄；權限可用 Shizuku 授予 */
+/** 用「使用情況存取權」查 App 的前景紀錄；權限可用 shell 授予 */
 object Foreground {
 
     fun granted(context: Context): Boolean {

@@ -101,7 +101,7 @@ fun DiagTab(vm: DiagViewModel, labels: Map<String, String>) {
                 FlagLine("發送通知（排程測試用）", flags.postNotifications)
                 FlagLine("精確鬧鐘（排程測試用）", flags.exactAlarm)
                 if (!allGranted) {
-                    Button(onClick = vm::grantAll, enabled = !busy) { Text("用 Shizuku 一鍵授權") }
+                    Button(onClick = vm::grantAll, enabled = !busy) { Text("一鍵授權") }
                 }
                 HorizontalDivider()
                 Row(verticalAlignment = Alignment.CenterVertically) {

@@ -2,13 +2,13 @@ package com.rd.mipowertakeover.diag
 
 import android.content.Context
 import com.rd.mipowertakeover.data.Prefs
-import com.rd.mipowertakeover.shell.ShizukuShell
+import com.rd.mipowertakeover.shell.Shell
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 /**
- * 透過 Shizuku 擷取一次診斷資料：
+ * 透過 shell 擷取一次診斷資料：
  * 1. 快照：各目標 App 的 PID、是否凍結中、Greezer 累計凍結次數；Doze、螢幕、電量
  * 2. PID 與上次快照比較 → 程序重啟或消失
  * 3. Greezer History（只保留約十幾分鐘）中與目標有關的凍結／解凍
@@ -20,17 +20,17 @@ object Collector {
     /** 第一次擷取時往回看多久的 logcat */
     private const val FIRST_LOOKBACK_MS = 6L * 3_600_000
 
-    private suspend fun sh(cmd: String) = ShizukuShell.exec(cmd)
+    private suspend fun sh(cmd: String) = Shell.exec(cmd)
     private suspend fun out(cmd: String) = sh(cmd).let { if (it.ok) it.out else "" }
 
     /** UI 的「立即擷取」與背景 Worker 可能同時執行，必須排隊，否則會讀到同一個進度而重複記錄 */
     private val lock = Mutex()
 
-    /** @return 新增的事件數；Shizuku 不可用時回傳 -1 */
+    /** @return 新增的事件數；連不上 shell時回傳 -1 */
     suspend fun collect(context: Context): Int = lock.withLock { collectLocked(context) }
 
     private suspend fun collectLocked(context: Context): Int {
-        if (!ShizukuShell.awaitReady()) return -1
+        if (!Shell.awaitReady()) return -1
 
         val store = DiagStore.get(context)
         val targets = Prefs(context).allTargets()

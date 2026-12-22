@@ -10,6 +10,7 @@ import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.edit
+import com.rd.mipowertakeover.Keeper
 import com.rd.mipowertakeover.R
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -113,8 +114,9 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         DiagStore.get(context).append(
-            DiagEvent(System.currentTimeMillis(), EventType.INFO, msg = "手機重新開機（Shizuku 需重新啟動）")
+            DiagEvent(System.currentTimeMillis(), EventType.INFO, msg = "手機重新開機")
         )
         AlarmTest.scheduleNext(context)
+        Keeper.scheduleAfterBoot(context)
     }
 }

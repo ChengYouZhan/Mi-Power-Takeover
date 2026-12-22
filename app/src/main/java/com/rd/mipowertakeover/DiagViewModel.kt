@@ -19,7 +19,7 @@ import com.rd.mipowertakeover.diag.Parsers
 import com.rd.mipowertakeover.diag.Monitor
 import com.rd.mipowertakeover.diag.NotifyListener
 import com.rd.mipowertakeover.diag.Summary
-import com.rd.mipowertakeover.shell.ShizukuShell
+import com.rd.mipowertakeover.shell.Shell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -121,7 +121,7 @@ class DiagViewModel(app: Application) : AndroidViewModel(app) {
         _busy.value = true
         viewModelScope.launch {
             val n = Collector.collect(ctx)
-            _message.value = if (n < 0) "Shizuku 未就緒，無法擷取" else "已擷取，新增 $n 筆事件"
+            _message.value = if (n < 0) "尚未連線，無法擷取" else "已擷取，新增 $n 筆事件"
             _busy.value = false
             refreshFlags()
         }
@@ -133,7 +133,7 @@ class DiagViewModel(app: Application) : AndroidViewModel(app) {
         if (on) captureNow()
     }
 
-    /** 用 Shizuku 一次授予：通知監聽、發通知、精確鬧鐘 */
+    /** 用 shell 一次授予：通知監聽、發通知、精確鬧鐘 */
     fun grantAll() {
         if (_busy.value) return
         _busy.value = true
@@ -145,7 +145,7 @@ class DiagViewModel(app: Application) : AndroidViewModel(app) {
                 "appops set $pkg SCHEDULE_EXACT_ALARM allow",
                 "appops set $pkg GET_USAGE_STATS allow",
             )
-            val failed = cmds.map { ShizukuShell.exec(it) }.count { !it.ok }
+            val failed = cmds.map { Shell.exec(it) }.count { !it.ok }
             _message.value = if (failed == 0) "權限已授予" else "$failed 項授權失敗，可到系統設定手動開啟"
             _busy.value = false
             refreshFlags()
@@ -169,9 +169,9 @@ class DiagViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // 先擷取一次，讓實驗開始前的 FCM、程序紀錄都已處理，不會算進實驗
             Collector.collect(ctx)
-            val before = Parsers.pids(ShizukuShell.exec("pidof $pkg").out)
-            val kill = ShizukuShell.exec("am kill $pkg")
-            val after = Parsers.pids(ShizukuShell.exec("pidof $pkg").out)
+            val before = Parsers.pids(Shell.exec("pidof $pkg").out)
+            val kill = Shell.exec("am kill $pkg")
+            val after = Parsers.pids(Shell.exec("pidof $pkg").out)
             when {
                 !kill.ok -> _message.value = "結束失敗：${kill.brief()}"
                 after.isNotEmpty() -> _message.value = "App 仍在執行（可能在前景或正在通話），請先回到桌面、關閉它的畫面再試"
@@ -200,7 +200,7 @@ class DiagViewModel(app: Application) : AndroidViewModel(app) {
         _busy.value = true
         viewModelScope.launch {
             val n = Collector.collect(ctx)
-            if (n < 0) _message.value = "Shizuku 未就緒，無法擷取"
+            if (n < 0) _message.value = "尚未連線，無法擷取"
             _busy.value = false
             refreshExperiment()
         }

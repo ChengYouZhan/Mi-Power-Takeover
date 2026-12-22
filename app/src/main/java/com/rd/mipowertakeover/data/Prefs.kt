@@ -46,6 +46,17 @@ class Prefs(context: Context) {
         get() = sp.getStringSet(KEY_APPLIED, emptySet())!!.toSet()
         set(v) = sp.edit { putStringSet(KEY_APPLIED, v) }
 
+    /** 我們改過「自動啟動」的套件 -> 原本的模式 */
+    var autostart: Map<String, String>
+        get() = sp.getStringSet("autostart", emptySet())!!
+            .associate { it.substringBefore('=') to it.substringAfter('=') }
+        set(v) = sp.edit { putStringSet("autostart", v.map { "${it.key}=${it.value}" }.toSet()) }
+
+    /** 第一次套用時的開機次數；還沒重開機前，提醒使用者重開一次 */
+    var appliedBootCount: Int
+        get() = sp.getInt("applied_boot", -1)
+        set(v) = sp.edit { putInt("applied_boot", v) }
+
     /** 必要套件 + 使用者勾選的套件 */
     fun allTargets(): List<String> =
         (PowerPolicy.CORE_PACKAGES + (targets ?: emptySet())).distinct()
