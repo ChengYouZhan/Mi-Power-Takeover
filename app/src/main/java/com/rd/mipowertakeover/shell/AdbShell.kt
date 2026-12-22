@@ -54,8 +54,7 @@ object AdbShell {
     private const val ADB_WIFI = "adb_wifi_enabled"
     private const val DISCOVER_MS = 12_000L
     private const val EXEC_TIMEOUT_MS = 30_000L
-    // HyperOS 在離開 App 約 5 秒後就會凍結它，必須在那之前關好
-    private const val IDLE_OFF_MS = 1_500L
+    private const val IDLE_OFF_MS = 1_000L
 
     private lateinit var ctx: Context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -83,7 +82,7 @@ object AdbShell {
         get() = prefs.getBoolean("paired", false)
         set(v) = prefs.edit { putBoolean("paired", v) }
 
-    /** 無線偵錯是不是由本 App 打開的；存起來，程序中途被殺後下次仍會記得關 */
+    /** 離開時要不要由本 App 關掉無線偵錯；存起來，程序中途被殺後下次仍會記得關 */
     private var enabledByUs: Boolean
         get() = prefs.getBoolean("enabled_by_us", false)
         set(v) = prefs.edit { putBoolean("enabled_by_us", v) }
@@ -136,6 +135,9 @@ object AdbShell {
                 // 使用者撤銷授權，或太久沒用被系統自動撤銷
                 Log.w(TAG, "pairing revoked", e)
                 paired = false
+                // 接著要去系統設定重新配對，離開 App 時不能關；配對成功後再接手
+                enabledByUs = false
+                openedForPairing = true
                 _state.value = State.UNPAIRED
                 false
             } catch (t: Throwable) {
@@ -175,21 +177,34 @@ object AdbShell {
         }
     }
 
-    /** 畫面離開後呼叫：沒有指令在跑就斷線，並關掉自己打開的無線偵錯 */
+    /**
+     * 畫面離開後呼叫：關掉自己打開的無線偵錯並斷線。
+     * 沒有指令在跑就當場關，不能延後：HyperOS 在關螢幕時會立刻凍結 App，切到桌面也只剩幾秒。
+     */
     fun release() {
         idleJob?.cancel()
         if (visible) return
+        if (closeIfIdle()) return
         idleJob = scope.launch {
-            delay(IDLE_OFF_MS) // 只是短暫切換畫面時，會被 refresh() 取消
-            while (running.get() > 0 || SystemClock.elapsedRealtime() - lastUse < IDLE_OFF_MS) delay(300)
-            lock.withLock {
-                if (!enabledByUs) return@withLock
-                runCatching { Settings.Global.putInt(ctx.contentResolver, ADB_WIFI, 0) }
-                runCatching { manager.disconnect() }
-                enabledByUs = false
-                if (_state.value == State.READY) _state.value = State.OFFLINE
-            }
+            // 指令之間有短暫空檔，要連續閒置一段時間才算做完
+            while (SystemClock.elapsedRealtime() - lastUse < IDLE_OFF_MS || !closeIfIdle()) delay(200)
         }
+    }
+
+    /** @return false = 還在忙，稍後再試 */
+    private fun closeIfIdle(): Boolean {
+        if (running.get() > 0 || !lock.tryLock()) return false
+        try {
+            if (!enabledByUs) return true
+            runCatching { Settings.Global.putInt(ctx.contentResolver, ADB_WIFI, 0) }
+            enabledByUs = false
+            if (_state.value == State.READY) _state.value = State.OFFLINE
+        } finally {
+            lock.unlock()
+        }
+        // 關閉 socket 屬於網路操作，不能在主執行緒做
+        scope.launch { lock.withLock { if (!visible) runCatching { manager.disconnect() } } }
+        return true
     }
 
     // ---------- 執行 ----------
@@ -255,8 +270,39 @@ object AdbShell {
     private fun wirelessDebuggingOn(): Boolean? =
         runCatching { Settings.Global.getInt(ctx.contentResolver, ADB_WIFI, 0) == 1 }.getOrNull()
 
+    /** USB 偵錯和無線偵錯是各自獨立的開關；本 App 用不到它，只提供手動切換 */
+    fun usbDebuggingOn(): Boolean =
+        runCatching { Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1 }
+            .getOrDefault(false)
+
+    /**
+     * 切換 USB 偵錯會讓系統停掉 adbd，連無線偵錯也一起斷，而且不會自己恢復。
+     * 所以先關無線偵錯，切換後再重新打開並連線。
+     * @return false = 沒有權限（還沒配對過）
+     */
+    suspend fun setUsbDebugging(on: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (!canWriteSecure()) return@withContext false
+        val ok = lock.withLock {
+            runCatching {
+                manager.disconnect()
+                if (paired) {
+                    _state.value = State.CONNECTING
+                    Settings.Global.putInt(ctx.contentResolver, ADB_WIFI, 0)
+                    delay(500)
+                }
+                Settings.Global.putInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, if (on) 1 else 0)
+            }.getOrDefault(false).also { delay(1_500) } // 等 adbd 停好或啟動好
+        }
+        if (visible) connect() else if (paired) _state.value = State.OFFLINE
+        ok
+    }
+
     private fun enableWirelessDebugging(): Boolean {
-        if (wirelessDebuggingOn() != false) return true // 已開，或讀不到就直接試著連
+        if (wirelessDebuggingOn() != false) { // 已開，或讀不到就直接試著連
+            // 使用者開著本 App 時，就算是他自己打開的，離開時也一併關掉；背景工作則不動它
+            if (visible && canWriteSecure()) enabledByUs = true
+            return true
+        }
         if (!canWriteSecure()) return false
         return runCatching {
             Settings.Global.putInt(ctx.contentResolver, ADB_WIFI, 1)
