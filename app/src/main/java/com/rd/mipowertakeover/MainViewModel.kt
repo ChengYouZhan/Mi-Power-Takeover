@@ -3,10 +3,13 @@ package com.rd.mipowertakeover
 import android.app.Application
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.net.Uri
+import android.os.Process
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rd.mipowertakeover.data.Prefs
+import com.rd.mipowertakeover.policy.Install
 import com.rd.mipowertakeover.policy.PolicyOptions
 import com.rd.mipowertakeover.policy.PowerPolicy
 import com.rd.mipowertakeover.policy.Step
@@ -19,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -31,6 +35,18 @@ data class AppStatus(
     val runAnyInBackground: String,
     val greezer: String,
 )
+
+/** 選好要安裝的 APK；installed = 手機上目前的版本，null 代表還沒安裝 */
+data class ApkInfo(val label: String, val pkg: String, val version: String, val installed: String?, val size: Long)
+
+sealed interface InstallState {
+    data object Idle : InstallState
+    data object Reading : InstallState
+    data class Confirm(val apk: ApkInfo) : InstallState
+    data class Installing(val apk: ApkInfo) : InstallState
+    data class Done(val apk: ApkInfo) : InstallState
+    data class Failed(val reason: String) : InstallState
+}
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -96,6 +112,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         loadApps()
+        // 用本 App 更新自己時程序會被系統結束，來不及刪暫存檔
+        viewModelScope.launch(Dispatchers.IO) { apkFile.delete() }
     }
 
     // ---------- 使用者操作 ----------
@@ -182,6 +200,71 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     ?.let { app.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             }
         }
+    }
+
+    // ---------- 安裝 APK ----------
+
+    private val _install = MutableStateFlow<InstallState>(InstallState.Idle)
+    val install: StateFlow<InstallState> = _install.asStateFlow()
+
+    /** 暫存在 shell 也讀得到的 App 專屬資料夾，裝完就刪 */
+    private val apkFile: File
+        get() = File(getApplication<Application>().getExternalFilesDir(null), "install.apk")
+
+    fun pickApk(uri: Uri) {
+        if (_install.value is InstallState.Reading || _install.value is InstallState.Installing) return
+        _install.value = InstallState.Reading
+        viewModelScope.launch {
+            _install.value = withContext(Dispatchers.IO) {
+                try {
+                    val input = getApplication<Application>().contentResolver.openInputStream(uri)
+                    checkNotNull(input) { "打不開檔案" }.use { i -> apkFile.outputStream().use { i.copyTo(it) } }
+                    readApk(apkFile)?.let { InstallState.Confirm(it) }
+                        ?: InstallState.Failed("這不是可以安裝的 APK（不支援 .apks、.xapk）")
+                } catch (e: Exception) {
+                    InstallState.Failed("讀取檔案失敗：${e.message ?: e}")
+                }.also { if (it is InstallState.Failed) apkFile.delete() }
+            }
+        }
+    }
+
+    fun cancelInstall() {
+        if (_install.value !is InstallState.Confirm) return
+        _install.value = InstallState.Idle
+        viewModelScope.launch(Dispatchers.IO) { apkFile.delete() }
+    }
+
+    fun installApk() {
+        val apk = (_install.value as? InstallState.Confirm)?.apk ?: return
+        _install.value = InstallState.Installing(apk)
+        viewModelScope.launch {
+            val file = apkFile
+            val r = try {
+                Shell.exec(Install.command(file.path, apk.size, Process.myUid() / 100_000), INSTALL_TIMEOUT_MS)
+            } finally {
+                withContext(Dispatchers.IO) { file.delete() }
+            }
+            log(if (r.ok) "✓ 已安裝 ${apk.pkg} ${apk.version}" else "✗ 安裝 ${apk.pkg} 失敗\n   ${r.brief()}")
+            _install.value =
+                if (r.ok) InstallState.Done(apk) else InstallState.Failed("安裝失敗：${Install.explain(r.brief())}")
+            if (r.ok) loadApps()
+        }
+    }
+
+    private fun readApk(file: File): ApkInfo? {
+        val pm = getApplication<Application>().packageManager
+        val info = pm.getPackageArchiveInfo(file.path, 0) ?: return null
+        val app = info.applicationInfo ?: return null
+        app.sourceDir = file.path
+        app.publicSourceDir = file.path
+        return ApkInfo(
+            label = app.loadLabel(pm).toString(),
+            pkg = info.packageName,
+            version = info.versionName ?: info.longVersionCode.toString(),
+            installed = runCatching { pm.getPackageInfo(info.packageName, 0) }.getOrNull()
+                ?.let { it.versionName ?: it.longVersionCode.toString() },
+            size = file.length(),
+        )
     }
 
     // ---------- 內部 ----------
@@ -325,5 +408,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun log(msg: String) {
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         _logs.update { (it + "[$time] $msg").takeLast(500) }
+    }
+
+    private companion object {
+        const val INSTALL_TIMEOUT_MS = 5 * 60_000L
     }
 }

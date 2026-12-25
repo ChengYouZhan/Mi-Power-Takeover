@@ -60,6 +60,6 @@ object Shell {
         return withTimeoutOrNull(timeoutMs) { state.first { it == State.READY } } != null
     }
 
-    suspend fun exec(cmd: String): ShellResult =
-        if (viaShizuku) ShizukuShell.exec(cmd) else AdbShell.exec(cmd)
+    suspend fun exec(cmd: String, timeoutMs: Long = 30_000): ShellResult =
+        if (viaShizuku) ShizukuShell.exec(cmd, timeoutMs) else AdbShell.exec(cmd, timeoutMs)
 }

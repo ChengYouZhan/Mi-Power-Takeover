@@ -114,6 +114,7 @@ private fun ControlTab(vm: MainViewModel, onPair: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         ConnectionCard(state, onPair)
+        InstallCard(vm, ready)
 
         Section("選項") {
             OptionRow(
@@ -286,7 +287,7 @@ private fun LogsTab(vm: MainViewModel) {
 // ==================== 共用 ====================
 
 @Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
+internal fun Section(title: String, content: @Composable () -> Unit) {
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)

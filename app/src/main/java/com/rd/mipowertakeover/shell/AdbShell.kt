@@ -53,7 +53,6 @@ object AdbShell {
     private const val TAG = "AdbShell"
     private const val ADB_WIFI = "adb_wifi_enabled"
     private const val DISCOVER_MS = 12_000L
-    private const val EXEC_TIMEOUT_MS = 30_000L
     private const val IDLE_OFF_MS = 1_000L
 
     private lateinit var ctx: Context
@@ -209,24 +208,24 @@ object AdbShell {
 
     // ---------- 執行 ----------
 
-    suspend fun exec(cmd: String): ShellResult = withContext(Dispatchers.IO) {
+    suspend fun exec(cmd: String, timeoutMs: Long): ShellResult = withContext(Dispatchers.IO) {
         if (!manager.isConnected && !connect()) return@withContext ShellResult(-1, "", "尚未連線")
         running.incrementAndGet()
         try {
-            run(cmd).also { if (!manager.isConnected) _state.value = State.OFFLINE }
+            run(cmd, timeoutMs).also { if (!manager.isConnected) _state.value = State.OFFLINE }
         } finally {
             lastUse = SystemClock.elapsedRealtime()
             running.decrementAndGet()
         }
     }
 
-    private suspend fun run(cmd: String): ShellResult {
+    private suspend fun run(cmd: String, timeoutMs: Long): ShellResult {
         var timedOut = false
         return try {
             manager.openStream("shell,v2,raw:$cmd").use { stream ->
                 // 讀取是阻塞的，逾時就關掉 stream 讓它跳出
                 val watchdog = scope.launch {
-                    delay(EXEC_TIMEOUT_MS)
+                    delay(timeoutMs)
                     timedOut = true
                     runCatching { stream.close() }
                 }
@@ -259,7 +258,7 @@ object AdbShell {
     /** 授予自己 WRITE_SECURE_SETTINGS，之後才能自動打開無線偵錯；失敗代表小米擋住了 shell */
     private suspend fun unlockSelf() {
         if (canWriteSecure()) { _limited.value = false; return }
-        val r = run("pm grant ${ctx.packageName} ${Manifest.permission.WRITE_SECURE_SETTINGS}")
+        val r = run("pm grant ${ctx.packageName} ${Manifest.permission.WRITE_SECURE_SETTINGS}", 30_000)
         _limited.value = !r.ok
     }
 

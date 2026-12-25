@@ -136,14 +136,14 @@ object ShizukuShell {
     }
 
     /** 執行一條指令。Shizuku 尚未就緒時最多等 5 秒，仍未就緒則回傳失敗結果。 */
-    suspend fun exec(cmd: String): ShellResult = withContext(Dispatchers.IO) {
+    suspend fun exec(cmd: String, timeoutMs: Long): ShellResult = withContext(Dispatchers.IO) {
         val s = service ?: run {
             withTimeoutOrNull(5_000) { state.first { it == State.READY } }
             service
         } ?: return@withContext ShellResult(-1, "", "Shizuku 未就緒（${state.value}）")
 
         try {
-            val b = s.exec(cmd)
+            val b = s.exec(cmd, timeoutMs)
             ShellResult(
                 b.getInt(ShellService.KEY_CODE, -1),
                 b.getString(ShellService.KEY_OUT).orEmpty(),

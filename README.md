@@ -38,6 +38,11 @@ Google Play 服務、Google 服務架構、Play 商店以及本 App 本身，會
 - **背景紀錄**：用 WorkManager 每 15 分鐘自動擷取一次。
 - **統計**：依時間範圍（1 小時、12 小時、24 小時、7 天）彙整每個 App 的凍結、被殺、推播次數和延遲。
 
+### 安裝 APK（在「進階 → 設定」裡）
+選手機裡的 APK，用 shell 的 `pm install` 安裝，和在電腦上執行 `adb install` 一樣。安裝前會顯示名稱、套件與版本。可以裝 Android Studio 直接編譯出來的測試版。不支援 `.apks`、`.xapk` 這類分割檔。
+
+小米手機若顯示「被系統擋下」，要先到開發者選項打開「USB 安裝」。
+
 ## 能做到與做不到的
 
 這個 App 拿到的是 shell (adb) 權限，所以 只能調整 **shell 改得到的設定**：系統設定值、Doze、appops、standby bucket、device_config，以及停用系統 App。

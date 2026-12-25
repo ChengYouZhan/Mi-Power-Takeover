@@ -19,7 +19,7 @@ class ShellService() : IShellService.Stub() {
 
     override fun uid(): Int = Process.myUid()
 
-    override fun exec(cmd: String): Bundle {
+    override fun exec(cmd: String, timeoutMs: Long): Bundle {
         val result = Bundle()
         try {
             val proc = ProcessBuilder("sh", "-c", cmd).start()
@@ -31,14 +31,14 @@ class ShellService() : IShellService.Stub() {
             val tOut = thread { out.append(proc.inputStream.bufferedReader().readText()) }
             val tErr = thread { err.append(proc.errorStream.bufferedReader().readText()) }
 
-            val finished = proc.waitFor(TIMEOUT_SEC, TimeUnit.SECONDS)
+            val finished = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
             if (!finished) proc.destroyForcibly()
             tOut.join(1000)
             tErr.join(1000)
 
             result.putInt(KEY_CODE, if (finished) proc.exitValue() else CODE_TIMEOUT)
             result.putString(KEY_OUT, out.toString().clip())
-            result.putString(KEY_ERR, (if (finished) err.toString() else "timeout after ${TIMEOUT_SEC}s").clip())
+            result.putString(KEY_ERR, (if (finished) err.toString() else "timeout after ${timeoutMs / 1000}s").clip())
         } catch (t: Throwable) {
             result.putInt(KEY_CODE, CODE_EXCEPTION)
             result.putString(KEY_OUT, "")
@@ -57,7 +57,6 @@ class ShellService() : IShellService.Stub() {
         const val KEY_ERR = "err"
         const val CODE_TIMEOUT = -2
         const val CODE_EXCEPTION = -1
-        private const val TIMEOUT_SEC = 30L
         private const val MAX_CHARS = 200_000
     }
 }

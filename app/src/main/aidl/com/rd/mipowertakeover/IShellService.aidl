@@ -9,7 +9,7 @@ interface IShellService {
     void destroy() = 16777114;
 
     // 執行 sh -c <cmd>，回傳 Bundle：code(int)、out(String)、err(String)
-    Bundle exec(String cmd) = 1;
+    Bundle exec(String cmd, long timeoutMs) = 1;
 
     // 服務所在程序的 uid：2000 = shell (ADB)，0 = root
     int uid() = 2;
